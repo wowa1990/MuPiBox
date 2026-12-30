@@ -301,6 +301,9 @@ export class SwiperComponent<T> {
   private cachedSwiperPosition = 0
   // Set when the page is shown again with a remembered position; cleared once the swiper went there.
   private pendingRestore = false
+  // Set when the list's level (positionKey) changed before the list of the new level came: until it arrives the swiper still
+  // holds the slides of the level before, and a restore against them (slideTo on 10 slides for a place of 40) was lost.
+  private levelListStale = false
   // positionKey of the list currently shown (to notice a folder level change within the page)
   private shownKey: string | undefined
 
@@ -412,7 +415,7 @@ export class SwiperComponent<T> {
     // so an immediate slideTo went nowhere and the list opened at the start.
     effect(() => {
       const count = this.shownData().length
-      if (!this.pendingRestore || count === 0) return
+      if (!this.pendingRestore || count === 0 || this.levelListStale) return
       setTimeout(() => {
         const sw = this.swiper()
         const len = (sw as unknown as { slides?: HTMLElement[] } | undefined)?.slides?.length ?? 0
@@ -445,8 +448,9 @@ export class SwiperComponent<T> {
         this.cachedSwiperPosition = target
         this.stageIndex.set(target)
         this.renderableLimit.set(Math.max(SwiperComponent.RENDER_INITIAL, target + 12))
-        this.swiper()?.slideTo(0, 0)
+        // (before the slideTo: its slidechange must not count as the user's place)
         this.pendingRestore = target > 0
+        this.swiper()?.slideTo(0, 0)
         if (this.ring()) {
           this.pendingRestore = false
           this.ringGoto(target, 0)
@@ -533,7 +537,12 @@ export class SwiperComponent<T> {
   protected onSlideChange(event: Event): void {
     const swiper = (event.target as unknown as { swiper?: Swiper })?.swiper
     if (!swiper || typeof swiper.activeIndex !== 'number') return
-    this.cachedSwiperPosition = swiper.activeIndex
+    // Only the user moving the list counts. While the page is away, its slides are drawn anew, or a restore is still to
+    // come, Swiper cuts its index down to the few (or no) slides it has at that moment and tells so: taking that over
+    // lost the place, and the list opened at the first album after a visit to the player or an album list - above all
+    // while the list was growing (the library still being read).
+    const slideCount = (swiper.slides as unknown[] | undefined)?.length ?? 0
+    if (this.pageIsShown() && !this.pendingRestore && slideCount > 0) this.cachedSwiperPosition = swiper.activeIndex
     this.preloadCoversNear(swiper.activeIndex)
     this.maybeGrow()
   }
@@ -666,7 +675,20 @@ export class SwiperComponent<T> {
     const sameLevel = key === this.placeListKey
     this.placeList = data
     this.placeListKey = key
-    if (!sameLevel || before.length === 0 || data.length === 0 || before === data) return
+    if (!sameLevel) {
+      // (the level moved on: its list is the one that comes next, unless it came together with the level)
+      this.levelListStale = before === data
+      return
+    }
+    if (this.levelListStale) {
+      // the list of the new level has come: the place was prepared for it (positionKey effect), the restore goes on with it
+      if (before !== data) this.levelListStale = false
+      if (before !== data && data.length > 0 && this.pageIsShown()) {
+        this.renderableLimit.set(Math.max(this.renderableLimit(), this.cachedSwiperPosition + 12))
+      }
+      return
+    }
+    if (before.length === 0 || data.length === 0 || before === data) return
     const shown = this.pageIsShown()
     // (a restore that has not happened yet still goes to the remembered number: that one is moved instead)
     const position = shown && !this.pendingRestore ? this.currentPosition() : this.cachedSwiperPosition

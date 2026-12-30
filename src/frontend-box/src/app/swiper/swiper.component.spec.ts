@@ -50,6 +50,43 @@ describe('SwiperComponent', () => {
   })
 })
 
+describe('SwiperComponent remembered place', () => {
+  let component: SwiperComponent<void>
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [SwiperComponent],
+      providers: [provideHttpClient(withInterceptorsFromDi()), provideHttpClientTesting()],
+    })
+    const fixture = TestBed.createComponent(SwiperComponent<void>)
+    fixture.componentRef.setInput('data', [])
+    component = fixture.componentInstance
+    fixture.detectChanges()
+  })
+
+  // (Swiper cuts its index to 0 when its slides are taken away or drawn anew, and tells so with a slidechange)
+  const slideChange = (activeIndex: number, slides: number): Event => ({ target: { swiper: { activeIndex, slides: new Array(slides).fill({}) } } }) as unknown as Event
+
+  it('keeps the remembered place when Swiper cuts its index while the page is away or drawn anew', () => {
+    ;(component as any).cachedSwiperPosition = 12
+    ;(component as any).onSlideChange(slideChange(0, 0)) // no slides at the moment
+    expect((component as any).cachedSwiperPosition).toBe(12)
+    ;(component as any).onSlideChange(slideChange(0, 24)) // page not shown
+    expect((component as any).cachedSwiperPosition).toBe(12)
+    ;(component as any).pageIsShown.set(true)
+    ;(component as any).pendingRestore = true // the restore is still to come
+    ;(component as any).onSlideChange(slideChange(0, 24))
+    expect((component as any).cachedSwiperPosition).toBe(12)
+  })
+
+  it('takes over the place when the user moves the list', () => {
+    ;(component as any).pageIsShown.set(true)
+    ;(component as any).pendingRestore = false
+    ;(component as any).onSlideChange(slideChange(7, 24))
+    expect((component as any).cachedSwiperPosition).toBe(7)
+  })
+})
+
 describe('SwiperComponent.stageSides', () => {
   it('shows two covers on each side on the 5" display (800 px) and on anything narrower, as before', () => {
     for (const width of [0, 320, 480, 800, 1024]) expect(SwiperComponent.stageSides(width)).toBe(2)
