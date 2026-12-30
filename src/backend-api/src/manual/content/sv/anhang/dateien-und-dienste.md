@@ -12,6 +12,8 @@ Den här sidan är för alla som vill titta ”under huven” på boxen, till ex
 | `/home/dietpi/.mupibox/data/` | det boxen behåller: biblioteket med fortsätt-lyssna och avsnittslägen (`library/`), omslagen för de lokala albumen (`covers/`), lyssnings- och batterilogg (`logs/`). En uppdatering rör inte mappen |
 | `/home/dietpi/.mupibox/cache/` | det boxen kan ladda om eller göra om (Spotify-svar, förhandsbilder, poddbilder). Får tömmas när som helst |
 | `/home/dietpi/MuPiBox/media/` | media på minneskortet (det är också Samba-resursen `mupibox`) |
+| `/home/dietpi/MuPiBox/media/other/<podcast>/` | de poddavsnitt som boxen sparar för att höras utan internet (**Spara på boxen** för podden): en mapp per podd, filerna heter efter datum och titel. De finns också i mediabiblioteket under ”other” |
+| `/home/dietpi/MuPiBox/podcasts/` | bara listan till dem nu (`index.json`) |
 | `/home/dietpi/MuPiBox/sysmedia/` | systemfiler: startbilder, ljud |
 | `/home/dietpi/mupibox-backups/` | säkerhetskopiorna före en uppdatering (`before-update-….zip`, de tre nyaste) |
 | `/usr/local/bin/mupibox/` | boxens skript (avstängning, vridratt, nätverk med mera) |

@@ -173,14 +173,22 @@ export function registerPodcastRoutes(router: Router, deps: PodcastRouteDeps): v
     }
   })
 
+  const podcastName = (item: Record<string, unknown>): string => [item.artist, item.title].find((n): n is string => typeof n === 'string' && n.trim() !== '') ?? ''
+
   // The podcast of the library with this feed (its entry's id), or null - nothing else is downloaded
-  const podcastAt = async (feed: unknown): Promise<{ feed: string; keep: number; pick?: string } | null> => {
+  const podcastAt = async (feed: unknown): Promise<{ feed: string; keep: number; pick?: string; name?: string } | null> => {
     if (typeof feed !== 'string' || !feed) return null
     try {
       const library = JSON.parse(await fsp.readFile(deps.activeDataPath, 'utf8')) as Record<string, unknown>[]
       const item = library.find((e) => e?.type === 'rss' && e.id === feed)
       if (!item) return null
-      return { feed, keep: Math.max(0, Math.min(MAX_KEEP, Number(item.offline) || 0)), ...(isEpisodePick(item.episodePick) ? { pick: item.episodePick } : {}) }
+      return {
+        feed,
+        keep: Math.max(0, Math.min(MAX_KEEP, Number(item.offline) || 0)),
+        ...(isEpisodePick(item.episodePick) ? { pick: item.episodePick } : {}),
+        // (the name of the podcast in the library - an entry names it as its artist, some as its title: its folder in "other")
+        ...(podcastName(item) ? { name: podcastName(item) } : {}),
+      }
     } catch {
       return null
     }
@@ -230,7 +238,7 @@ export function registerPodcastRoutes(router: Router, deps: PodcastRouteDeps): v
         res.status(403).json({ error: 'not_downloadable' })
         return
       }
-      await offline.add(episode, podcast.feed, true)
+      await offline.add(episode, podcast.feed, true, podcast.name)
     } else {
       await offline.remove(body.url)
     }
@@ -254,7 +262,7 @@ export function registerPodcastRoutes(router: Router, deps: PodcastRouteDeps): v
       res.status(400).json({ error: 'invalid_request' })
       return
     }
-    await offline.syncFeed(podcast.feed, podcast.keep, podcast.pick)
+    await offline.syncFeed(podcast.feed, podcast.keep, podcast.pick, undefined, podcast.name)
     res.json({ ...(await offline.status(podcast.feed)), keep: podcast.keep })
   })
 }

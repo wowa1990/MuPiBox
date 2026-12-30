@@ -3822,7 +3822,7 @@ function wireEpisodePick(sheet, p, changed) {
 const BAD_RANGE = 'Bitte beide Nummern eintragen (ab 0, die zweite nicht kleiner als die erste)'
 
 // How many of a podcast's newest episodes stay on the SD card (entry field "offline"; see podcast-offline.ts); with a
-// choice of episodes the newest of the chosen ones - or all of them (at most 50, as the box keeps)
+// choice of episodes the newest of the chosen ones - or all of them (KEEP_ALL there: only the card's reserve limits it)
 const OFFLINE_KEEP = [
   [0, 'Aus'],
   [1, 'Die neueste Folge'],
@@ -3830,11 +3830,13 @@ const OFFLINE_KEEP = [
   [5, 'Die 5 neuesten Folgen'],
   [10, 'Die 10 neuesten Folgen'],
   [20, 'Die 20 neuesten Folgen'],
+  [50, 'Die 50 neuesten Folgen'],
 ]
-const OFFLINE_ALL_PICKED = 50
+const OFFLINE_ALL = 9999
 
 function offlineOptions(keep, picked) {
-  const opts = [...OFFLINE_KEEP, ...(picked ? [[OFFLINE_ALL_PICKED, 'Die gewählten Folgen (höchstens 50)']] : [])]
+  // ("all" of the chosen ones, when there is a choice: the same number, the box takes the chosen ones then)
+  const opts = [...OFFLINE_KEEP, [OFFLINE_ALL, picked ? 'Alle gewählten Folgen' : 'Alle Folgen']]
   if (!opts.some(([n]) => n === keep)) opts.push([keep, `Die ${keep} neuesten Folgen`])
   return opts.map(([n, l]) => `<option value="${n}"${n === keep ? ' selected' : ''}>${esc(l)}</option>`).join('')
 }
@@ -3847,7 +3849,8 @@ function refreshOfflineOptions(select, picked) {
 function offlineField(item) {
   const keep = Number(item.offline) || 0
   return `<div class="field"><label for="e-offline">Auf der Box speichern (ohne Internet hören)</label><select class="input" id="e-offline">${offlineOptions(keep, !!item.episodePick)}</select></div>
-    <p class="help" id="e-offline-status" style="margin:0">${esc('Neue Folgen kommen von selbst, ältere gehen wieder. Einzelne Folgen merkst du dir unter Hören.')}</p>${
+    <p class="help" id="e-offline-status" style="margin:0">${esc('Neue Folgen kommen von selbst, ältere gehen wieder. Einzelne Folgen merkst du dir unter Hören.')}</p>
+    <p class="help" style="margin:0">${esc('Die Dateien liegen in der Mediathek unter „other“, in einem Ordner mit dem Namen des Podcasts. „Alle Folgen“ lädt, bis die SD-Karte fast voll ist.')}</p>${
       String(item.id ?? '').startsWith('ard:')
         ? `<p class="help" style="margin:0">${esc('Nur Folgen, die die ARD zum Herunterladen freigibt. Nimmt die ARD eine Folge aus ihrem Angebot, wird sie auch auf der Box gelöscht.')}</p>`
         : ''

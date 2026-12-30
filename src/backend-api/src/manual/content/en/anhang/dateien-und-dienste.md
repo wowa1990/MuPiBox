@@ -12,6 +12,8 @@ This page is for everyone who wants to look “under the hood” of the box, for
 | `/home/dietpi/.mupibox/data/` | what the box keeps: the library with the resume points and episode positions (`library/`), the covers of the local albums (`covers/`), the play and battery logs (`logs/`). An update never touches the folder |
 | `/home/dietpi/.mupibox/cache/` | what the box can fetch or make again (Spotify answers, thumbnails, podcast pictures). May be emptied at any time |
 | `/home/dietpi/MuPiBox/media/` | the media on the memory card (this is also the Samba share `mupibox`) |
+| `/home/dietpi/MuPiBox/media/other/<podcast>/` | the podcast episodes the box keeps to be heard without internet (**Save on the box** of the podcast): one folder per podcast, the files are named after their date and title. They are in the library under “other”, too |
+| `/home/dietpi/MuPiBox/podcasts/` | only the list for them now (`index.json`) |
 | `/home/dietpi/MuPiBox/sysmedia/` | system files: boot screens, sounds |
 | `/home/dietpi/mupibox-backups/` | the backups made before an update (`before-update-….zip`, the newest three) |
 | `/usr/local/bin/mupibox/` | the box's scripts (shutdown, rotary knob, network and more) |

@@ -4216,12 +4216,32 @@ function noteEpisodeDone(url, seconds) {
   saveEpisodePositions()
 }
 
-// A podcast episode kept on the SD card (backend-api podcast-offline.ts): <sha1 of its address>.<ext> in this folder.
-// Played from there - also without internet - instead of being streamed; the address stays what the rest knows.
+// A podcast episode kept on the SD card (backend-api podcast-offline.ts): in the library, other/<podcast>/<day> <title>.<ext>
+// (index.json in the folder below says where; by the episode's key), or - kept before that - <sha1 of its address>.<ext> in
+// this folder. Played from there - also without internet - instead of being streamed; the address stays what the rest knows.
 const podcastOfflineDir = '/home/dietpi/MuPiBox/podcasts'
+const podcastMediaDir = '/home/dietpi/MuPiBox/media/other'
 const podcastOfflineExtensions = ['.mp3', '.m4a', '.mp4', '.aac', '.ogg', '.opus']
+function offlineLibraryFile(url) {
+  try {
+    const files = JSON.parse(fs.readFileSync(path.join(podcastOfflineDir, 'index.json'), 'utf8')).files ?? {}
+    const entry = files[episodeKey(url)] ?? files[url]
+    if (typeof entry?.path !== 'string') return undefined
+    // (below the library folder only: the index is a file of the box, but a path in it is not trusted to leave the folder)
+    const file = path.resolve(podcastMediaDir, ...entry.path.split('/'))
+    if (file.startsWith(podcastMediaDir + path.sep) && fs.existsSync(file)) return file
+  } catch {
+    // no index yet, or it is being written: the files by hash, then the stream
+  }
+  return undefined
+}
 function offlineEpisodeFile(url) {
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) return undefined
+  const inLibrary = offlineLibraryFile(url)
+  if (inLibrary) {
+    log.debug(`${now()}: [Spotify Control] Episode from the SD card: ${inLibrary}`)
+    return inLibrary
+  }
   const sha1 = (text) => require('node:crypto').createHash('sha1').update(text).digest('hex')
   for (const hash of new Set([sha1(episodeKey(url)), sha1(url)])) {
     for (const ext of podcastOfflineExtensions) {

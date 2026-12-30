@@ -320,6 +320,8 @@ const resumeLock = RESUME_LOCK
 // rssCoverFileMissing)
 const rssCacheDataDir = path.join(CACHE_DIR, 'rss-cache')
 const podcastOfflineDir = '/home/dietpi/MuPiBox/podcasts'
+// (the episodes kept on the card lie in the library: other/<podcast>/<day> <title>.mp3 - podcast-offline.ts)
+const podcastMediaDir = '/home/dietpi/MuPiBox/media/other'
 // The folder of this file: __dirname in the bundle (esbuild, CommonJS); run directly as an ES module (the tests, via
 // tsx) there is no __dirname, and the tests failed before the first one ran.
 const serverDir = typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url))
@@ -1258,6 +1260,7 @@ async function feedEpisodes(feed: string): Promise<OfflineEpisode[] | null> {
         // before it was noted, is streaming only. A podcast feed's episode: its own address (undefined).
         ...(ard ? { download: typeof it._download === 'string' ? it._download : null } : {}),
         ...(Number.isFinite(until) ? { until } : {}),
+        ...(Number.isFinite(when) ? { published: when } : {}),
         at: Number.isFinite(when) ? when : -i,
       }
     })
@@ -1288,6 +1291,7 @@ setFeedHeadReader(async (url) => {
 
 const podcastOffline = new PodcastOffline({
   dir: podcastOfflineDir,
+  mediaDir: podcastMediaDir,
   openRemote,
   episodes: feedEpisodes,
   // (the podcasts of every user's library: the files on the SD card are the box's - one kept by a user who is not in place
@@ -1295,11 +1299,12 @@ const podcastOffline = new PodcastOffline({
   feeds: async () => {
     const libraries = await allLibraries()
     if (!libraries) return null
-    return (libraries.flat() as { type?: string; id?: unknown; offline?: unknown; episodePick?: unknown }[])
+    return (libraries.flat() as { type?: string; id?: unknown; artist?: unknown; title?: unknown; offline?: unknown; episodePick?: unknown }[])
       .filter((e) => e?.type === 'rss' && typeof e.id === 'string')
       .map((e) => ({
         feed: e.id as string,
         keep: Math.max(0, Math.min(MAX_KEEP, Number(e.offline) || 0)),
+        ...(typeof (e.artist || e.title) === 'string' && (e.artist || e.title) ? { name: (e.artist || e.title) as string } : {}),
         ...(isEpisodePick(e.episodePick) ? { pick: e.episodePick } : {}),
       }))
   },

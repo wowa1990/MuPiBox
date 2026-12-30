@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { episodeKey, type FeedSetting, offlineName, PodcastOffline } from './podcast-offline'
+import { episodeFileName, episodeKey, type FeedSetting, KEEP_ALL, offlineName, PodcastOffline, safeName } from './podcast-offline'
 
 // The episodes kept on the SD card are the box's: one podcast on two tiles, or in the libraries of two users (5.1, several
 // users), keeps what each of them keeps
@@ -89,5 +89,107 @@ describe('podcast episodes on the SD card: asked again while a round runs', () =
     release()
     await running
     assert.equal(rounds, 2)
+  })
+})
+
+// ---- the files lie in the library: other/<podcast>/<day> <title>.<ext> ----
+
+describe('podcast episodes in the library folder "other"', () => {
+  // (newest first, as a feed lists them)
+  const dated = [4, 3, 2, 1].map((n) => ({ url: `https://cdn.example/folge-${n}.mp3`, title: `Folge ${n}`, published: Date.UTC(2026, 11, n) }))
+  let media = ''
+
+  function inLibrary(feeds: () => Promise<FeedSetting[] | null>, list = dated): PodcastOffline {
+    return new PodcastOffline({
+      dir,
+      mediaDir: media,
+      openRemote: async () => new Response(Buffer.from('audio'), { headers: { 'content-type': 'audio/mpeg', 'content-length': '5' } }),
+      // (another podcast has episodes of its own)
+      episodes: async (feed) => (feed === FEED ? list : list.map((e) => ({ ...e, url: e.url.replace('folge', 'b-folge') }))),
+      feeds,
+      changed: () => undefined,
+    })
+  }
+  const idle = async (o: PodcastOffline) => {
+    for (let i = 0; i < 200; i++) {
+      const s = await o.status()
+      if (!s.current && s.queued.length === 0) return
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+  const tree = () => (fs.existsSync(media) ? fs.readdirSync(media).flatMap((d) => fs.readdirSync(path.join(media, d)).map((f) => `${d}/${f}`)).sort() : [])
+
+  beforeEach(() => {
+    media = fs.mkdtempSync(path.join(os.tmpdir(), 'podcast-media-'))
+  })
+  afterEach(() => fs.rmSync(media, { recursive: true, force: true }))
+
+  it('a new episode goes into a folder of the podcast, named after its day and title', async () => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    const o = inLibrary(async () => [{ feed: FEED, keep: 2, name: 'Die Drei ???: Der / Test' }])
+    await o.syncFeed(FEED, 2, undefined, undefined, 'Die Drei ???: Der / Test')
+    await idle(o)
+    assert.deepEqual(tree(), ['Die Drei Der Test/2026-12-04 Folge 4.mp3', 'Die Drei Der Test/2026-12-03 Folge 3.mp3'].sort())
+    const files = await o.list(FEED)
+    assert.equal(files[episodeKey(dated[0].url)].path, 'Die Drei Der Test/2026-12-04 Folge 4.mp3')
+  })
+
+  it('"all episodes" keeps every one, and a podcast with the same name as another gets a number', async () => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    const o = inLibrary(async () => [])
+    await o.syncFeed(FEED, KEEP_ALL, undefined, undefined, 'Podcast')
+    await idle(o)
+    assert.equal(tree().length, 4)
+    await o.syncFeed('https://feed.example/b.xml', 1, undefined, undefined, 'Podcast')
+    await idle(o)
+    assert.ok(tree().some((f) => f.startsWith('Podcast (2)/')), tree().join(', '))
+  })
+
+  it('the files kept before (by hash) move into the library at the next sync, by day and title', async () => {
+    const o = inLibrary(async () => [{ feed: FEED, keep: 4, name: 'Mein Podcast' }])
+    await o.syncAll()
+    await idle(o)
+    assert.deepEqual(tree(), [1, 2, 3, 4].map((n) => `Mein Podcast/2026-12-0${n} Folge ${n}.mp3`).sort())
+    assert.deepEqual(kept(), [])
+    const files = await o.list(FEED)
+    assert.equal(Object.values(files).filter((f) => f.path).length, 4)
+  })
+
+  it('an episode that is deleted takes its folder along when it was the last one - not when there are files of your own', async () => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    const o = inLibrary(async () => [])
+    await o.syncFeed(FEED, 1, undefined, undefined, 'Solo')
+    await idle(o)
+    assert.deepEqual(tree(), ['Solo/2026-12-04 Folge 4.mp3'])
+    fs.writeFileSync(path.join(media, 'Solo', 'mein-bild.jpg'), 'x')
+    await o.remove(dated[0].url)
+    assert.deepEqual(tree(), ['Solo/mein-bild.jpg'])
+    fs.rmSync(path.join(media, 'Solo', 'mein-bild.jpg'))
+  })
+
+  it('the tidy-up leaves what is not ours in the folder: files of your own stay, half files of ours go', async () => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    const o = inLibrary(async () => [{ feed: FEED, keep: 1, name: 'Tidy' }])
+    await o.syncAll()
+    await idle(o)
+    fs.writeFileSync(path.join(media, 'Tidy', 'eigene-folge.mp3'), 'mine')
+    fs.writeFileSync(path.join(media, 'Tidy', '.alt.mp3.part'), 'half')
+    await o.syncAll()
+    assert.deepEqual(tree(), ['Tidy/2026-12-04 Folge 4.mp3', 'Tidy/eigene-folge.mp3'])
+    assert.deepEqual(fs.readdirSync(path.join(media, 'Tidy')).sort(), ['2026-12-04 Folge 4.mp3', 'eigene-folge.mp3'])
+  })
+})
+
+describe('names of folders and files', () => {
+  it('safeName: no signs a share dislikes, no dots at the ends, cut by bytes', () => {
+    assert.equal(safeName('  Die drei ???: Folge 1 / Teil 2  '), 'Die drei Folge 1 Teil 2')
+    assert.equal(safeName('..hidden.'), 'hidden')
+    assert.equal(safeName(''), '')
+    assert.ok(Buffer.byteLength(safeName('ä'.repeat(300), 100)) <= 100)
+  })
+  it('episodeFileName: the day first, the extension of the address', () => {
+    assert.equal(episodeFileName('Folge 1', Date.UTC(2026, 0, 5), 'https://x.example/a.m4a?id=1'), '2026-01-05 Folge 1.m4a')
+    assert.equal(episodeFileName('Folge 1', undefined, 'https://x.example/a'), 'Folge 1.mp3')
+    assert.equal(episodeFileName('???', undefined, 'https://x.example/a.mp3'), 'Episode.mp3')
   })
 })

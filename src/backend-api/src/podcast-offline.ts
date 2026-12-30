@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
-import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { createWriteStream, existsSync } from 'node:fs'
+import { copyFile, mkdir, readFile, readdir, rename, rm, rmdir, stat, statfs, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -15,10 +15,13 @@ import { pickEpisodes } from './episode-pick'
  * newest N go again. Single episodes can be kept as well ("pinned"); those
  * stay until they are deleted. All of a podcast's files go when the podcast leaves the library.
  *
- * A file is named after the SHA-1 of the episode's key (<sha1>.<ext>, see episodeKey): the player looks for it by the
- * address it is given and plays the file when there is one (backend-player, offlineEpisodeFile) - with or without
- * network, and resume keeps working with the address. index.json holds what the app shows (podcast, title, size,
- * pinned), by key.
+ * Where the files lie: in the local library, in the folder "other" - one folder per podcast, named after it, the files named
+ * after their date and title ("other/<podcast>/2026-12-20 <title>.mp3"; deps.mediaDir). So they are in the library like any
+ * album of the box, and can be seen and taken away over the share. Before, they lay in this folder (deps.dir) named after the
+ * SHA-1 of the episode's key (<sha1>.<ext>, see episodeKey); those are moved over at the next sync - and are still found
+ * there. The player looks for a file by the address it is given (index.json, backend-player offlineEpisodeFile) and plays it
+ * when there is one - with or without network, and resume keeps working with the address. index.json (always in deps.dir)
+ * holds what the app shows (podcast, title, size, pinned, where the file lies), by key.
  *
  * One download at a time; each is written to a .part file and renamed when complete, and never fills the card
  * beyond a reserve.
@@ -33,10 +36,15 @@ export const OFFLINE_EXTENSIONS = ['.mp3', '.m4a', '.mp4', '.aac', '.ogg', '.opu
 const RESERVE_BYTES = 1024 * 1024 * 1024
 const MAX_FILE_BYTES = 1024 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000
-export const MAX_KEEP = 50
+/** The setting "all episodes": no number is as high - the card's reserve is the only limit */
+export const KEEP_ALL = 9999
+export const MAX_KEEP = KEEP_ALL
 
 export interface OfflineFile {
+  /** the file's name - in the folder of `path`, else (before the move into the library) in deps.dir */
   name: string
+  /** where the file lies below deps.mediaDir ("<podcast>/<name>"); none: it still lies in deps.dir */
+  path?: string
   /** the episode's address as the feed named it last */
   url: string
   feed: string
@@ -59,6 +67,8 @@ export interface OfflineEpisode {
   download?: string | null
   /** the end of its time online (ms), if any */
   until?: number | null
+  /** when it appeared (ms), if the feed says: its file is named after the day */
+  published?: number
 }
 
 interface Job {
@@ -69,6 +79,9 @@ interface Job {
   title: string
   pinned: boolean
   until?: number
+  /** the podcast's name (its folder), and when the episode appeared (its file's name) */
+  podcast?: string
+  published?: number
 }
 
 /** Whether an episode may be kept on the card now */
@@ -79,10 +92,15 @@ export interface FeedSetting {
   feed: string
   keep: number
   pick?: string
+  /** the podcast's name as the library shows it: the folder its files go to */
+  name?: string
 }
 
 export interface OfflineDeps {
+  /** index.json lies here - and the files that were kept here before they came into the library */
   dir: string
+  /** The library folder "other": the files go to <podcast>/<date> <title>.<ext> below it. None: they stay in dir, named by hash */
+  mediaDir?: string
   /** A GET of an address the box did not choose, checked on every hop (server.ts, openRemote) */
   openRemote: (url: string, signal: AbortSignal) => Promise<Response>
   /** A podcast's episodes, newest first (from the feed cache), or null when it cannot be read now */
@@ -114,7 +132,7 @@ export function episodeKey(url: string): string {
   return url
 }
 
-export const offlineName = (url: string) => {
+const extensionOf = (url: string) => {
   let ext = '.mp3'
   try {
     const e = path.extname(new URL(url).pathname).toLowerCase()
@@ -122,7 +140,30 @@ export const offlineName = (url: string) => {
   } catch {
     // no URL: .mp3
   }
-  return `${crypto.createHash('sha1').update(episodeKey(url)).digest('hex')}${ext}`
+  return ext
+}
+
+export const offlineName = (url: string) => `${crypto.createHash('sha1').update(episodeKey(url)).digest('hex')}${extensionOf(url)}`
+
+/** A text as a name of a file or folder: no signs a share or a file system dislikes, no dot at the start or end, at most `bytes` long */
+export function safeName(text: string | undefined, bytes = 100): string {
+  let out = (text ?? '')
+    .normalize('NFC')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is taken out
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+  while (Buffer.byteLength(out) > bytes) out = Array.from(out).slice(0, -1).join('')
+  return out.replace(/[. ]+$/, '').trim()
+}
+
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/** The name of an episode's file: "<day> <title>.<ext>" (the day first: the library sorts by name, so the albums keep their order) */
+export function episodeFileName(title: string, published: number | undefined, url: string): string {
+  const day = published && Number.isFinite(published) ? `${dayOf(published)} ` : ''
+  return `${day}${safeName(title, 200) || 'Episode'}${extensionOf(url)}`
 }
 
 export class PodcastOffline {
@@ -140,6 +181,11 @@ export class PodcastOffline {
 
   private get indexFile() {
     return path.join(this.deps.dir, 'index.json')
+  }
+
+  /** Where a kept file lies on the card */
+  private locate(f: { name: string; path?: string }): string {
+    return f.path && this.deps.mediaDir ? path.join(this.deps.mediaDir, ...f.path.split('/')) : path.join(this.deps.dir, f.name)
   }
 
   // (read once; every caller waits for that same read - requests at the start, e.g. the display asking for all
@@ -174,11 +220,13 @@ export class PodcastOffline {
     let changed = false
     for (const [k, f] of Object.entries(this.files)) {
       // (a file that is gone - deleted by hand, a card swapped - is not kept in the list)
-      if (!(await stat(path.join(this.deps.dir, f.name)).catch(() => null))) {
+      if (!(await stat(this.locate(f)).catch(() => null))) {
         delete this.files[k]
         changed = true
         continue
       }
+      // (in the library already: it keeps its name there - the name of before is only for the files of the hash)
+      if (f.path) continue
       // a list of before the keys: by the address, the file named after it - taken over under its key
       const url = f.url ?? k
       const key = episodeKey(url)
@@ -248,7 +296,7 @@ export class PodcastOffline {
    * Keep this episode (pinned: until it is deleted or its time online ends; else as one of the newest N). Throws
    * not_downloadable when its source does not release it (see mayKeep).
    */
-  async add(episode: OfflineEpisode, feed: string, pinned: boolean): Promise<void> {
+  async add(episode: OfflineEpisode, feed: string, pinned: boolean, podcast?: string): Promise<void> {
     await this.load()
     const { url, title } = episode
     if (!/^https?:\/\//.test(url)) throw new Error('not an http(s) address')
@@ -274,7 +322,7 @@ export class PodcastOffline {
       queued.pinned ||= pinned
       return
     }
-    this.queue.push({ url, source, feed, title, pinned, until })
+    this.queue.push({ url, source, feed, title, pinned, until, podcast, published: episode.published })
     void this.work()
   }
 
@@ -287,7 +335,10 @@ export class PodcastOffline {
     const f = this.files[key]
     if (!f) return false
     delete this.files[key]
-    await rm(path.join(this.deps.dir, f.name), { force: true })
+    const file = this.locate(f)
+    await rm(file, { force: true })
+    // (the podcast's folder goes with its last file - only when it is empty: there may be a picture or files of your own)
+    if (f.path) await rmdir(path.dirname(file)).catch(() => undefined)
     await this.save()
     this.deps.changed()
     return true
@@ -314,24 +365,52 @@ export class PodcastOffline {
     }
   }
 
+  /** Where an episode's file goes: <mediaDir>/<podcast>/<day> <title>.<ext>, or, without a library folder, <dir>/<hash>.<ext> */
+  private target(job: Job): { dir: string; name: string; rel?: string } {
+    if (!this.deps.mediaDir) return { dir: this.deps.dir, name: offlineName(job.url) }
+    const folder = this.folderOf(job.feed, job.podcast)
+    const dir = path.join(this.deps.mediaDir, folder)
+    const taken = new Set(Object.values(this.files).filter((f) => f.path).map((f) => (f.path as string).toLowerCase()))
+    const wanted = episodeFileName(job.title, job.published, job.url)
+    const ext = path.extname(wanted)
+    const stem = wanted.slice(0, wanted.length - ext.length)
+    // (a name that is there already - two episodes of one title and day, a file of your own - gets a number)
+    for (let n = 1; ; n++) {
+      const name = n === 1 ? wanted : `${stem} (${n})${ext}`
+      if (!taken.has(`${folder}/${name}`.toLowerCase()) && !existsSync(path.join(dir, name))) return { dir, name, rel: `${folder}/${name}` }
+    }
+  }
+
+  /** The folder of a podcast: the one its files lie in already, else its name (a number behind it when another podcast has that name) */
+  private folderOf(feed: string, podcast?: string): string {
+    for (const f of Object.values(this.files)) if (f.feed === feed && f.path) return f.path.split('/')[0]
+    const base = safeName(podcast, 100) || 'Podcast'
+    const others = new Set(Object.values(this.files).filter((f) => f.path && f.feed !== feed).map((f) => (f.path as string).split('/')[0].toLowerCase()))
+    for (const j of [...this.queue, ...(this.current ? [this.current] : [])]) if (j.feed !== feed && j.podcast) others.add(safeName(j.podcast, 100).toLowerCase())
+    let name = base
+    for (let n = 2; others.has(name.toLowerCase()); n++) name = `${base} (${n})`
+    return name
+  }
+
   private async download(job: Job & { done: number; total: number }, outer: AbortSignal): Promise<void> {
-    await mkdir(this.deps.dir, { recursive: true })
-    const name = offlineName(job.url)
-    const target = path.join(this.deps.dir, name)
-    const part = `${target}.part`
+    const { dir, name, rel } = this.target(job)
+    await mkdir(dir, { recursive: true })
+    const target = path.join(dir, name)
+    // (hidden in the library: a half file is no episode)
+    const part = rel ? path.join(dir, `.${name}.part`) : `${target}.part`
     // (cancelled from the app, or taking longer than an hour)
     const both = new AbortController()
     const timer = setTimeout(() => both.abort(new Error('download took too long')), DOWNLOAD_TIMEOUT_MS)
     outer.addEventListener('abort', () => both.abort(outer.reason), { once: true })
     const signal = both.signal
     try {
-      await this.fetchTo(job, signal, name, target, part)
+      await this.fetchTo(job, signal, name, target, part, rel)
     } finally {
       clearTimeout(timer)
     }
   }
 
-  private async fetchTo(job: Job & { done: number; total: number }, signal: AbortSignal, name: string, target: string, part: string): Promise<void> {
+  private async fetchTo(job: Job & { done: number; total: number }, signal: AbortSignal, name: string, target: string, part: string, rel?: string): Promise<void> {
     const response = await this.deps.openRemote(job.source, signal)
     const type = response.headers.get('content-type') ?? ''
     if (type && /^(text|application\/(json|xml|xhtml))/i.test(type)) {
@@ -363,6 +442,7 @@ export class PodcastOffline {
     }
     this.files[episodeKey(job.url)] = {
       name,
+      ...(rel ? { path: rel } : {}),
       url: job.url,
       feed: job.feed,
       title: job.title,
@@ -375,14 +455,52 @@ export class PodcastOffline {
   }
 
   /**
+   * The files that still lie in deps.dir (named by hash) of this podcast go into its folder in the library, named after
+   * their day and title. A move on the same card is a rename; over two cards it is a copy.
+   */
+  private async moveIntoLibrary(feed: string, podcast: string | undefined, episodes: OfflineEpisode[]): Promise<void> {
+    if (!this.deps.mediaDir) return
+    const byKey = new Map(episodes.map((e) => [episodeKey(e.url), e] as const))
+    let changed = false
+    for (const [key, f] of Object.entries(this.files)) {
+      if (f.feed !== feed || f.path) continue
+      const from = path.join(this.deps.dir, f.name)
+      if (!(await stat(from).catch(() => null))) continue
+      const now = byKey.get(key)
+      const { dir, name, rel } = this.target({ url: f.url, feed, title: f.title, podcast, published: now?.published } as Job)
+      if (!rel) continue
+      await mkdir(dir, { recursive: true })
+      const to = path.join(dir, name)
+      try {
+        await rename(from, to)
+      } catch {
+        try {
+          await copyFile(from, to)
+          await rm(from, { force: true })
+        } catch {
+          await rm(to, { force: true }).catch(() => undefined)
+          continue
+        }
+      }
+      this.files[key] = { ...f, name, path: rel }
+      changed = true
+    }
+    if (changed) {
+      await this.save()
+      this.deps.changed()
+    }
+  }
+
+  /**
    * One podcast as its setting says: its newest `keep` episodes (of the chosen ones, `pick`) that may be kept there
    * (the missing ones queued), the others that came that way deleted. Pinned ones stay - unless their source no
    * longer releases them.
    */
-  async syncFeed(feed: string, keep: number, pick?: string, all?: FeedSetting[] | null): Promise<void> {
+  async syncFeed(feed: string, keep: number, pick?: string, all?: FeedSetting[] | null, podcast?: string): Promise<void> {
     await this.load()
     const episodes = await this.deps.episodes(feed)
     if (!episodes) return // (feed not readable now: nothing is deleted on that basis)
+    await this.moveIntoLibrary(feed, podcast, episodes)
     // (the same podcast on another tile, in the library of another user: what each one keeps is kept - the files are the
     // box's. The settings of all not readable now: the files of this one added, none deleted)
     const others = all !== undefined ? all : await this.deps.feeds().catch(() => null)
@@ -390,7 +508,7 @@ export class PodcastOffline {
     const chosen = settings.flatMap((s) => pickEpisodes(episodes, s.pick).filter((e) => mayKeep(e)).slice(0, Math.max(0, Math.min(s.keep, MAX_KEEP))))
     const wanted = [...new Map(chosen.map((e) => [episodeKey(e.url), e] as const)).values()]
     const wantedKeys = new Set(wanted.map((e) => episodeKey(e.url)))
-    for (const e of wanted) await this.add(e, feed, false)
+    for (const e of wanted) await this.add(e, feed, false, podcast)
     this.queue = this.queue.filter((j) => j.feed !== feed || j.pinned || wantedKeys.has(episodeKey(j.url)))
     const byKey = new Map(episodes.map((e) => [episodeKey(e.url), e]))
     for (const [key, f] of Object.entries(this.files)) {
@@ -399,7 +517,7 @@ export class PodcastOffline {
       // (released no longer, or its end date moved: taken from the feed as it is now)
       if (now && !mayKeep(now)) await this.remove(f.url)
       else if (!f.pinned && !wantedKeys.has(key) && others) await this.remove(f.url)
-      else if (now && (now.until ?? undefined) !== f.until) await this.add(now, feed, f.pinned)
+      else if (now && (now.until ?? undefined) !== f.until) await this.add(now, feed, f.pinned, podcast)
     }
   }
 
@@ -425,11 +543,11 @@ export class PodcastOffline {
       const inLibrary = new Set(feeds.map((f) => f.feed))
       for (const f of Object.values(this.files)) if (!inLibrary.has(f.feed)) await this.remove(f.url)
       const done = new Set<string>()
-      for (const { feed, keep, pick } of feeds) {
+      for (const { feed, keep, pick, name } of feeds) {
         if (done.has(feed)) continue
         done.add(feed)
         const has = Object.values(this.files).some((f) => f.feed === feed)
-        if (feeds.some((f) => f.feed === feed && f.keep > 0) || has) await this.syncFeed(feed, keep, pick, feeds).catch(() => undefined)
+        if (feeds.some((f) => f.feed === feed && f.keep > 0) || has) await this.syncFeed(feed, keep, pick, feeds, name).catch(() => undefined)
       }
       await this.cleanStrays()
     } finally {
@@ -449,6 +567,16 @@ export class PodcastOffline {
       const current = this.current ? offlineName(this.current.url) : ''
       if (name === 'index.json' || name.endsWith('.tmp') || known.has(name) || (current && (name === current || name === `${current}.part`))) continue
       if (OFFLINE_EXTENSIONS.some((e) => name.endsWith(e) || name.endsWith(`${e}.part`))) await rm(path.join(this.deps.dir, name), { force: true })
+    }
+    // (in the library folders only the half files of ours - hidden, ".<name>.part" - are tidied: the rest may be yours)
+    if (!this.deps.mediaDir) return
+    const folders = new Set(Object.values(this.files).flatMap((f) => (f.path ? [f.path.split('/')[0]] : [])))
+    const working = this.current ? this.target(this.current) : null
+    for (const folder of folders) {
+      const dir = path.join(this.deps.mediaDir, folder)
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        if (name.startsWith('.') && name.endsWith('.part') && !(working && working.dir === dir && name === `.${working.name}.part`)) await rm(path.join(dir, name), { force: true })
+      }
     }
   }
 
