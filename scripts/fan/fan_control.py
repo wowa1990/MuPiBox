@@ -41,6 +41,13 @@ def main():
     FAN50 = int(JSON_DATA['fan']['fan_temp_50'])
     FAN25 = int(JSON_DATA['fan']['fan_temp_25'])
     HAT_STATE = JSON_DATA['mupihat']['hat_active']
+    # A switched-on MuPiHAT holds I2C (2, 3), the amplifier's I2S (18 = bit clock, 19, 20, 21) and its on/off line (16). A fan driven
+    # on one of them takes the pin away from the amplifier - on 18 the box plays no sound. The pin is left alone and said so.
+    if HAT_STATE == True and GPIO in (2, 3, 16, 18, 19, 20, 21):
+        print("GPIO %d belongs to the MuPiHAT (amplifier): the fan is not started. Choose another pin (e.g. 12) in the fan settings." % GPIO, flush=True)
+        write_json({"ictemp": 0, "cputemp": 0, "speed": "off (GPIO %d belongs to the MuPiHAT)" % GPIO}, "/tmp/fan.json")
+        while 1:
+            time.sleep(3600)
     IO = gpio_compat.Gpio()                               # BCM pin numbers - PIN8 as ‘GPIO13’
     IO.setup_output(GPIO, 0)                              # Initialize GPIO13 as our fan output pin
     fan = IO.pwm(GPIO, 100)                               # Set GPIO13 as a PWM output, with 100Hz frequency (this should match your fans specified PWM frequency)

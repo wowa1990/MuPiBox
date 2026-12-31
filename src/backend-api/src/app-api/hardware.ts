@@ -8,7 +8,7 @@ import type { Request, Response, Router } from 'express'
 import type { MupiboxConfig } from '../models/mupibox-config.model'
 import { requireCsrf, requireSession } from './middleware'
 import { bootConfigPath } from './boot-paths'
-import { ROTARY_DIRECTIONS, ROTARY_EXTRA_BUTTONS, ROTARY_EXTRA_MAX, rotaryButtonOn, rotaryDirections, rotaryExtras, rotaryHeldPins, rotaryName, rotaryPins, userButtonGpio } from './extension-resources'
+import { ROTARY_DIRECTIONS, ROTARY_EXTRA_BUTTONS, ROTARY_EXTRA_MAX, fanOnHatPin, hatPinsHeld, MUPIHAT_PINS, rotaryButtonOn, rotaryDirections, rotaryExtras, rotaryHeldPins, rotaryName, rotaryPins, userButtonGpio } from './extension-resources'
 import { extensionGpio, takenForRotary } from './extensions'
 import { hdmiAudioWritten, onboardAudioWritten, reapplyOnboardAudio, setHdmiAudio, setOnboardAudio } from '../audio-output'
 
@@ -221,6 +221,8 @@ export function registerHardwareRoutes(router: Router, deps: HardwareDeps): void
         t25: Number(fan.fan_temp_25 ?? 45),
       },
       pins: PINS,
+      // (the MuPiHAT's pins while it is switched on: not for the fan - the speaker stays silent without the I2S clock on 18)
+      hatPins: hatPinsHeld(deps.getMupiboxConfig() as unknown as Record<string, unknown> | undefined).map(String),
       // (pins an extension holds: the app does not offer them for the LED and the fan, see pinsInUse)
       extPins: (await extensionPins()).map((g) => String(g.pin)),
     })
@@ -534,9 +536,15 @@ export function registerHardwareRoutes(router: Router, deps: HardwareDeps): void
       return
     }
     // (the HAT needs I2C (2, 3), I2S (18, 19, 20, 21) and the amplifier's pin 16: not while a user's button is on one of them)
-    const onHat = active ? userButtonGpio().find((g) => [2, 3, 16, 18, 19, 20, 21].includes(g.pin)) : undefined
+    const onHat = active ? userButtonGpio().find((g) => MUPIHAT_PINS.includes(g.pin)) : undefined
     if (onHat) {
       res.status(409).json({ ok: false, error: 'gpio_taken', pin: onHat.pin, by: onHat.by })
+      return
+    }
+    // (the fan on one of them - on 18 it takes the amplifier's clock and the speaker stays silent: not switched on like that)
+    const fanPin = active ? fanOnHatPin({ ...(deps.getMupiboxConfig() as unknown as Record<string, unknown>), mupihat: { hat_active: true } }) : null
+    if (fanPin !== null) {
+      res.status(409).json({ ok: false, error: 'gpio_taken', pin: fanPin, by: 'MuPiBox (fan)' })
       return
     }
     const before = section(deps, 'mupihat').hat_active
@@ -627,6 +635,8 @@ export function registerHardwareRoutes(router: Router, deps: HardwareDeps): void
     const reserved = [...['poweroffPin', 'triggerPin', 'cutPin', 'ledPin'].map((k) => String(section(deps, 'shim')[k] ?? '')), ...(await extensionPins()).map((g) => String(g.pin)), ...rotaryHeld(), ...userButtonGpio().map((g) => String(g.pin))]
     // (a pin the OnOffShim or its LED uses only matters for a running fan: some boxes have both on 13 from the template)
     if (!PINS.includes(gpio) || (body.active && reserved.includes(gpio))) return void res.status(400).json({ error: 'pin not allowed' })
+    // (the MuPiHAT's pins, on 18 its amplifier's clock: a fan there is driven as an output and the speaker stays silent)
+    if (body.active && hatPinsHeld(deps.getMupiboxConfig() as unknown as Record<string, unknown> | undefined).includes(Number(gpio))) return void res.status(409).json({ error: 'gpio_hat', pin: Number(gpio) })
     const t = ['t100', 't75', 't50', 't25'].map((k) => int(body[k], 20, 90))
     if (t.some((v) => v === undefined)) return void res.status(400).json({ error: 'temperatures must be 20-90' })
     const [t100, t75, t50, t25] = t as number[]

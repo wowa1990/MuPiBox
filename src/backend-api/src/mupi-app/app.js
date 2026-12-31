@@ -10889,6 +10889,8 @@ function pinsInUse(without) {
   const used = [...(d.shim?.reserved ?? [])]
   if (without !== 'led' && d.shim?.ledPin) used.push(String(d.shim.ledPin))
   if (without !== 'fan' && d.fan?.active && d.fan?.gpio) used.push(String(d.fan.gpio))
+  // (while the MuPiHAT is on: its amplifier's I2S - on 18 the clock - and its other pins are not for the fan)
+  if (without === 'fan') used.push(...(d.hatPins ?? []).map(String))
   if (d.rotary?.active) used.push(...Object.values(d.rotary.pins ?? { a: 26, b: 24, button: 10 }).filter((p) => Number(p) !== 0).map(String))
   // (the other encoders: theirs also while the first one is off)
   for (const k of d.rotary?.extra ?? []) used.push(...Object.values(k.pins ?? {}).filter((p) => Number(p) !== 0).map(String))
@@ -21833,6 +21835,10 @@ const CONTROLLERS = {
     top() {
       const f = hw.data?.fan
       if (!f?.active) return []
+      // (a fan on a pin of the MuPiHAT - set before, or by a restored backup: on 18 the speaker stays silent, fan_control.py leaves the pin alone)
+      const onHat = (hw.data?.hatPins ?? []).includes(String(f.gpio))
+      if (onHat)
+        return [`<section class="card wide"><p class="help" style="margin:0">${esc(tr(`Achtung: GPIO ${f.gpio} gehört dem MuPiHAT (Verstärker). Der Lüfter bleibt aus, solange er darauf eingestellt ist. Bitte unten einen anderen Pin wählen, z. B. GPIO 12 (GPIO 13 ist die LED des MuPiHAT).`))}</p></section>`]
       const now =
         f.speed != null
           ? f.speed > 0
@@ -21853,7 +21859,9 @@ const CONTROLLERS = {
                 ...it,
                 options: pinOptions(pinsInUse('fan')),
                 // (the fan's pin taken by something else meanwhile: said, a free one is to be chosen)
-                help: pinsInUse('fan').includes(String(hw.data.fan.gpio)) ? `GPIO ${hw.data.fan.gpio} ist schon belegt (z. B. von der LED) – bitte einen freien wählen.` : '',
+                help: (hw.data.hatPins ?? []).includes(String(hw.data.fan.gpio))
+                  ? `GPIO ${hw.data.fan.gpio} gehört dem MuPiHAT (Verstärker, I²S) – der Lüfter darf nicht darauf. Bitte einen anderen wählen.`
+                  : pinsInUse('fan').includes(String(hw.data.fan.gpio)) ? `GPIO ${hw.data.fan.gpio} ist schon belegt (z. B. von der LED) – bitte einen freien wählen.` : '',
               }
             : it,
         ),
@@ -21870,7 +21878,7 @@ const CONTROLLERS = {
         }
         if (!(body.t100 > body.t75 && body.t75 > body.t50 && body.t50 > body.t25)) return toast('Die Temperaturen müssen von 100 % nach 25 % kleiner werden', 'info')
         const r = await api(`${API}/fan`, { method: 'POST', body })
-        toast(r.ok ? (body.active ? 'Lüfter an – mit den neuen Werten' : 'Lüfter aus') : r.body?.error === 'pin not allowed' ? 'Dieser GPIO ist schon belegt' : 'Nicht gespeichert', r.ok ? 'ok' : 'info')
+        toast(r.ok ? (body.active ? 'Lüfter an – mit den neuen Werten' : 'Lüfter aus') : r.body?.error === 'pin not allowed' ? 'Dieser GPIO ist schon belegt' : r.body?.error === 'gpio_hat' ? `GPIO ${r.body.pin} gehört dem MuPiHAT (Verstärker) – bitte einen anderen Pin für den Lüfter wählen` : 'Nicht gespeichert', r.ok ? 'ok' : 'info')
       },
     },
   },

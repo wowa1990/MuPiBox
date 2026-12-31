@@ -436,6 +436,26 @@ export function setUserButtonPins(source: () => { pin: number; by: string }[]): 
 /** The pins of the users' buttons now (for the LED, the fan and the MuPiHAT: not on such a pin). */
 export const userButtonGpio = (): { pin: number; by: string }[] => userButtonPins()
 
+/**
+ * The pins a switched-on MuPiHAT holds: I2C (2, 3), the amplifier's I2S (18 = bit clock, 19, 20, 21) and its on/off line (16).
+ * The fan on one of them silences the speaker: fan_control.py drives its pin as an output and the amplifier gets no clock.
+ */
+export const MUPIHAT_PINS = [2, 3, 16, 18, 19, 20, 21]
+
+/** The MuPiHAT's pins while it is switched on (none while it is off). */
+export function hatPinsHeld(config: Record<string, unknown> | undefined): number[] {
+  const hat = config?.mupihat as Record<string, unknown> | undefined
+  return hat?.hat_active === true || hat?.hat_active === 'true' ? MUPIHAT_PINS : []
+}
+
+/** The pin the switched-on fan shares with a switched-on MuPiHAT, or null: the fan must not be on it. */
+export function fanOnHatPin(config: Record<string, unknown> | undefined): number | null {
+  const fan = config?.fan as Record<string, unknown> | undefined
+  if (fan?.fan_active !== true && fan?.fan_active !== 'true') return null
+  const pin = /^\d+$/.test(String(fan.fan_gpio ?? '')) ? Number(fan.fan_gpio) : NaN
+  return hatPinsHeld(config).includes(pin) ? pin : null
+}
+
 export interface Probe {
   /** runs a command and gives its output ('' when it failed) */
   run: (cmd: string, args: string[]) => Promise<{ ok: boolean; out: string }>
