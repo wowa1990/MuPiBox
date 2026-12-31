@@ -44,6 +44,8 @@ fi
 missing=()
 for line in "${DRIVER[@]}"; do effective "${line}" "${BOOT_CONFIG}" || missing+=("${line}"); done
 if [ ${#missing[@]} -gt 0 ]; then
+	# (a boot configuration that does not end in a newline would glue the first added line onto its last one: "dtoverlay=i2s-mmapdtoverlay=pwm,...")
+	[ -n "$(tail -c1 "${BOOT_CONFIG}" 2>/dev/null)" ] && echo >> "${BOOT_CONFIG}"
 	last=$(sed -n 's/^[[:blank:]]*\(\[[^]]*\]\).*/\1/p' "${BOOT_CONFIG}" | tail -n 1)
 	[ -z "${last}" ] || [ "${last}" = "[all]" ] || echo '[all]' >> "${BOOT_CONFIG}"
 	add_line '#--------MuPiHAT--------' "${BOOT_CONFIG}"

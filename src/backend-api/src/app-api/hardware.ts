@@ -71,8 +71,9 @@ async function addAmpDriver(bootConfig: string): Promise<void> {
   const missing = AMP_DRIVER.filter((line) => !lines.has(line))
   if (!missing.length) return
   const add = [...(lastSection && lastSection !== '[all]' ? ['[all]'] : []), ...missing]
-  // (sh -c: the file is $0, the lines are "$@")
-  await run('sudo', ['sh', '-c', 'printf \'%s\\n\' "$@" >> "$0"', bootConfig, ...add])
+  // (sh -c: the file is $0, the lines are "$@"; a file that does not end in a newline gets one first - else the first line
+  // is glued onto its last: "dtoverlay=i2s-mmapdtoverlay=pwm,...", which is neither a driver nor found again)
+  await run('sudo', ['sh', '-c', '[ -z "$(tail -c1 "$0")" ] || echo >> "$0"; printf \'%s\\n\' "$@" >> "$0"', bootConfig, ...add])
 }
 
 // The sound cards the system has found (after the restart a new card needs): their names from ALSA
@@ -156,11 +157,15 @@ export function registerHardwareRoutes(router: Router, deps: HardwareDeps): void
       // not DietPi (development)
     }
     const model = (await fsp.readFile('/proc/device-tree/model', 'utf8').catch(() => '')).replace(/\0/g, '')
+    const bootText = await fsp.readFile(await bootConfigPath(), 'utf8').catch(() => '')
     const [fanActive, rotaryActive] = await Promise.all(['mupi_fan', 'mupi_rotary'].map(async (s) => (await run('systemctl', ['is-active', s], 5000)).stdout.trim() === 'active'))
     res.json({
       soundcard: {
         current: typeof mb.physicalDevice === 'string' ? mb.physicalDevice : '',
         dietpi: dietpiSoundcard,
+        // the amplifier's driver in the boot configuration (the MAX98357A chosen without it - a box set up outside the app, or
+        // a card DietPi was given by its own setup - has no sound card until it is written: the page offers to do it)
+        ampDriver: AMP_DRIVER.every((line) => bootLinesInForce(bootText).lines.has(line)),
         // what the system has actually found (a card chosen but not here: the driver is missing, or no restart yet)
         detected: await detectedSoundcards(),
         options: (Array.isArray(mb.AudioDevices) ? (mb.AudioDevices as Record<string, unknown>[]) : [])

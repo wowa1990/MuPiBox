@@ -659,6 +659,7 @@ STEP=0
 	# time): only for GPIO 12/13 and with the analog audio off (it uses the same PWM unit). Active from the next start.
 	LED_PIN=$(/usr/bin/jq -r '.shim.ledPin // empty' ${CONFIG} 2>/dev/null)
 	if { [ "${LED_PIN}" = "12" ] || [ "${LED_PIN}" = "13" ]; } && grep -q '^dtparam=audio=off' "${BOOT_CONFIG}" && ! grep -q '^dtoverlay=pwm' "${BOOT_CONFIG}"; then
+	  [ -n "$(tail -c1 "${BOOT_CONFIG}" 2>/dev/null)" ] && echo >> "${BOOT_CONFIG}"
 	  echo "dtoverlay=pwm,pin=${LED_PIN},func=4" | tee -a "${BOOT_CONFIG}" >&3 2>&3
 	fi
 

@@ -1676,6 +1676,7 @@ rm -f /tmp/mupibox-update-failed
 	grep -q '^dtparam=audio=off' "${BOOT_CONFIG}" && PWM_FREE=1
 	case "${RASPPI}" in *"Raspberry Pi 3"* | *"Raspberry Pi 2"* | *"Raspberry Pi Zero"* | *"Raspberry Pi Model"* | *"Compute Module 3"* | *"Compute Module Rev"*) ;; *) PWM_FREE=1 ;; esac
 	if { [ "${LED_PIN}" = "12" ] || [ "${LED_PIN}" = "13" ]; } && [ "${PWM_FREE}" = "1" ] && ! grep -q '^dtoverlay=pwm' "${BOOT_CONFIG}"; then
+	  [ -n "$(tail -c1 "${BOOT_CONFIG}" 2>/dev/null)" ] && echo >> "${BOOT_CONFIG}"
 	  echo "dtoverlay=pwm,pin=${LED_PIN},func=4" | tee -a "${BOOT_CONFIG}" >&3 2>&3
 	fi
 

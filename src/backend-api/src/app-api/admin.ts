@@ -274,7 +274,7 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
     let r: { ok: boolean } = { ok: false }
     const bootConfig = await bootConfigPath()
     // (a line added once: the file is $0, the line $1)
-    const addLine = (line: string) => run('sudo', ['sh', '-c', 'grep -qx "$1" "$0" || echo "$1" >> "$0"', bootConfig, line])
+    const addLine = (line: string) => run('sudo', ['sh', '-c', 'grep -qx "$1" "$0" || { [ -z "$(tail -c1 "$0")" ] || echo >> "$0"; echo "$1" >> "$0"; }', bootConfig, line])
     switch (key) {
       case 'ocSd':
         r = on

@@ -114,6 +114,8 @@ set_cmdline() {
 add_marked() {
 	local last
 	cp -p "${BOOT_CONFIG}" "${BOOT_CONFIG}.bak-audio"
+	# (a boot configuration that does not end in a newline would glue the first added line onto its last one: "dtoverlay=i2s-mmapdtoverlay=pwm,...")
+	[ -n "$(tail -c1 "${BOOT_CONFIG}" 2>/dev/null)" ] && echo >> "${BOOT_CONFIG}"
 	last=$(sed -n 's/^[[:space:]]*\(\[[^]]*\]\).*/\1/p' "${BOOT_CONFIG}" | tail -n 1)
 	[ -z "${last}" ] || [ "${last}" = "[all]" ] || echo '[all]' >> "${BOOT_CONFIG}"
 	{ echo "${MARK}"; echo "$1"; } >> "${BOOT_CONFIG}" && CHANGED=1
@@ -122,6 +124,7 @@ add_marked() {
 # the LED back on the hardware PWM (as the update sets it: GPIO 12/13 and the analog audio off)
 led_pwm_back() {
 	if pwm_shared && { [ "${LED_PIN}" = "12" ] || [ "${LED_PIN}" = "13" ]; } && ! grep -q '^dtoverlay=pwm' "${BOOT_CONFIG}"; then
+		[ -n "$(tail -c1 "${BOOT_CONFIG}" 2>/dev/null)" ] && echo >> "${BOOT_CONFIG}"
 		echo "dtoverlay=pwm,pin=${LED_PIN},func=4" >> "${BOOT_CONFIG}" && CHANGED=1
 	fi
 }

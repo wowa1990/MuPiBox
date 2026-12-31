@@ -21360,7 +21360,17 @@ const CONTROLLERS = {
         ]
           .filter(Boolean)
           .join(' '),
-        items: sec.items.map((it) => (it.key === 'sound' ? { ...it, options: hw.data.soundcard.options.map((o) => o.name) } : it)),
+        items: [
+          ...sec.items.map((it) => (it.key === 'sound' ? { ...it, options: hw.data.soundcard.options.map((o) => o.name) } : it)),
+          // The MAX98357A chosen (by the setup, DietPi's own or a restored backup) but its I2S driver not in the boot configuration: choosing
+          // it again in the list does nothing - it is the card already - so the page writes the driver on request, with or without the MuPiHAT.
+          ...(String(hw.data.soundcard.current).startsWith('MAX98357A') && hw.data.soundcard.ampDriver === false
+            ? [
+                { type: 'warn', text: 'Die Soundkarte MAX98357A ist gewählt, aber ihr Treiber fehlt in der Boot-Konfiguration – die Box hat deshalb keinen Ton.' },
+                { type: 'buttons', buttons: [['Treiber eintragen', 'ghost', 'ampdriver']] },
+              ]
+            : []),
+        ],
       })),
       // the board's 3.5 mm output next to the box's card: headphones on the jack (not with the onboard output as the card)
       ...(hw.data.soundcard.onboard?.applicable
@@ -21446,6 +21456,18 @@ const CONTROLLERS = {
       if (!r.ok || r.body?.ok === false) return toast('Das hat nicht geklappt', 'info')
       hw.data.soundcard.current = opt.id
       offerReboot('Die neue Soundkarte gilt nach einem Neustart.')
+    },
+    act: {
+      // the chosen card again: DietPi's entry and the amplifier's driver are written anew (the box checks both)
+      async ampdriver() {
+        toast('Wird eingetragen …')
+        const r = await api(`${API}/soundcard`, { method: 'POST', body: { id: hw.data.soundcard.current } })
+        if (r.body?.error === 'not_applied') return toast('Der Treiber wurde nicht übernommen – bitte noch einmal versuchen', 'info')
+        if (!r.ok || r.body?.ok === false) return toast('Das hat nicht geklappt', 'info')
+        hw.data.soundcard.ampDriver = true
+        renderPage(currentPage(), false)
+        offerReboot('Der Treiber gilt nach einem Neustart.')
+      },
     },
   },
   drehregler: {
