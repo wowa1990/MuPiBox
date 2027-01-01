@@ -27,6 +27,7 @@ import type { MupiboxConfig } from '../mupibox-config.model'
 import { CoverFlipService } from '../cover-flip.service'
 import { DisplayTextsService } from '../display-texts.service'
 import { albumsPerView } from '../per-view'
+import { attachEdgeBounce } from './edge-bounce'
 import { noCoverStyle } from '../no-cover'
 import { PlayerService } from '../player.service'
 import { KmThemeService } from '../theme/km-theme.service'
@@ -347,6 +348,17 @@ export class SwiperComponent<T> {
       })
     })
     inject(DestroyRef).onDestroy(() => rowObserver?.disconnect())
+    // The plain list (Swiper's css-mode, scrolled natively) has no give at its ends: pulled past the first or the last album
+    // the row follows the finger a little and springs back on letting go. (The Cover Flow has Swiper's own resistance.)
+    let bounceOff: (() => void) | undefined
+    effect(() => {
+      const el = this.coverflow() ? undefined : (this.swiperContainer()?.nativeElement as HTMLElement | undefined)
+      untracked(() => {
+        bounceOff?.()
+        bounceOff = el ? attachEdgeBounce(el) : undefined
+      })
+    })
+    inject(DestroyRef).onDestroy(() => bounceOff?.())
     // the row is laid out in another width now (or again in the old one): Swiper measures it anew
     effect(() => {
       this.compactActive()
